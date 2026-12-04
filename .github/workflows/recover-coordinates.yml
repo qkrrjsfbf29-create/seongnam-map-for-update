@@ -33,6 +33,9 @@ jobs:
         run: |
           git show 8062b88ad919ef0704881f01e14fc2a54a2aa28b:stores.json > "$RUNNER_TEMP/baseline.json"
           git show ae54e8220f3fdc96e85ecd7a409e568baa45e589:stores.json > "$RUNNER_TEMP/current.json"
+          printf '%s  %s\n' \
+            977f12e6df7d7353360e28b961cae8295a3914345d5ae5a69b708740938556aa "$RUNNER_TEMP/baseline.json" \
+            5a89158fd2c1d6eaf734b6199db29441ff86f964841668cda16b8b4ee78f93ef "$RUNNER_TEMP/current.json" | sha256sum --check
       - name: Recover and geocode staging data only
         env:
           KAKAO_REST_API_KEY: ${{ secrets.KAKAO_REST_API_KEY }}
