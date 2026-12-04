@@ -1,0 +1,83 @@
+{
+  "status": "review_branch_only",
+  "sourceDate": "20261119",
+  "stores": 36832,
+  "sourceRows": 36982,
+  "excludedTaxiRows": 150,
+  "excludedTaxiCoordinates": 149,
+  "coordinatesBefore": 1556,
+  "coordinatesRecovered": 25502,
+  "coordinatesAfter": 33259,
+  "minimumCoordinates": 27678,
+  "missingCoordinates": 3573,
+  "idsPreserved": 26578,
+  "ambiguousIdentityRows": 910,
+  "idChanges": 26578,
+  "errors": [],
+  "androidFavoriteMigrationRequired": true,
+  "note": "No live files changed. Changed IDs need client migration for favorites saved against the damaged feed.",
+  "inputSHA256": "5a89158fd2c1d6eaf734b6199db29441ff86f964841668cda16b8b4ee78f93ef",
+  "baselineSHA256": "977f12e6df7d7353360e28b961cae8295a3914345d5ae5a69b708740938556aa",
+  "requestsCompleted": 9477,
+  "uniqueMissingAddresses": 9477,
+  "rowsGeocoded": 7195,
+  "notFoundAddresses": 2641,
+  "fatalError": null,
+  "budgetExhausted": false,
+  "coordinatesBeforeFinalValidation": 33259,
+  "maskedCoordinatesCleared": 0,
+  "favoriteAliases": 26578,
+  "missingCoordinateReasons": {
+    "keyword_address_mismatch": 625,
+    "keyword_not_found": 667,
+    "keyword_unverifiable_address": 274,
+    "keyword_name_or_coordinate_mismatch": 159,
+    "redacted_address": 1318,
+    "keyword_results_incomplete": 72,
+    "outside_seongnam": 458
+  },
+  "keywordRecovery": {
+    "eligibleGroups": 177,
+    "requestsCompleted": 177,
+    "rowsRecovered": 24,
+    "fatalError": null,
+    "budgetExhausted": false,
+    "outcomes": {
+      "keyword_address_mismatch": 618,
+      "keyword_not_found": 658,
+      "keyword_name_or_coordinate_mismatch": 153,
+      "keyword_results_incomplete": 72,
+      "geocoded_keyword_address_match": 341,
+      "keyword_unverifiable_address": 274
+    },
+    "coordinatesBefore": 33235
+  },
+  "keywordRevalidationDiscarded": [
+    {
+      "storeId": "fd59574f2f92a6ad",
+      "name": "차이나스푼",
+      "address": "경기도 성남시 수정구 성남대로 1342 외1필지가찬대학교 비전타워 MEP동 지하3층 (복정동)",
+      "reason": "keyword_unverifiable_address"
+    },
+    {
+      "storeId": "f72ba1f4181f3faa",
+      "name": "나라동물병원",
+      "address": "경기  성남시  분당구  구미동 205-1  외1필지  오성프라자빌딩  113호-114호",
+      "reason": "keyword_unverifiable_address"
+    },
+    {
+      "storeId": "3bee095e1fb56f03",
+      "name": "성남 한국 자동차 유리",
+      "address": "경기도 성남시 중원구 제일로 23 외1필지",
+      "reason": "keyword_unverifiable_address"
+    }
+  ],
+  "geocodingCandidateSHA256": "897d0956eb54c90ee5dab72ff347a9912016a7c118470e2a3213390f688356b9",
+  "validatedFeedSHA256": "3032a493781880942f14db225bb9c6d4ea93671d54f516975f57bf5d4be665eb",
+  "keywordCoordinatesAdded": 344,
+  "keywordRequestsTotal": 1845,
+  "keywordRunIds": [
+    47347711961,
+    47349090479
+  ]
+}
