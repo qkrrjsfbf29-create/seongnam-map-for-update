@@ -1,6 +1,10 @@
 name: Stage merchant coordinate recovery
 
 on:
+  workflow_call:
+    secrets:
+      KAKAO_REST_API_KEY:
+        required: true
   pull_request:
     types: [opened]
     branches: [main]
@@ -21,7 +25,7 @@ concurrency:
 
 jobs:
   recover:
-    if: github.event_name == 'push' || (github.head_ref == 'codex/merchant-data-recovery' && github.event.pull_request.head.repo.full_name == github.repository)
+    if: github.ref == 'refs/heads/codex/merchant-data-recovery' || (github.head_ref == 'codex/merchant-data-recovery' && github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
