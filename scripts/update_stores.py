@@ -22,7 +22,7 @@ from urllib.error import HTTPError
 from urllib.parse import unquote, urlencode
 from urllib.request import Request, urlopen
 
-from store_integrity import coordinate_cache, filter_map_stores, match_text, preserve_store_ids, publication_errors
+from store_integrity import coordinate_cache, filter_map_stores, has_masked_address, match_text, preserve_store_ids, publication_errors
 
 OAS_URL = "https://infuser.odcloud.kr/oas/docs?namespace=15129267/v1"
 API_HOST = "https://api.odcloud.kr/api"
@@ -186,6 +186,9 @@ def enrich_coordinates(
     attempted = 0
     for store in stores:
         address = store["address"]
+        if has_masked_address(address):
+            store.update(lat=None, lng=None, geocodingStatus="redacted_address")
+            continue
         key = match_text(address)
         if key in cache:
             store["lat"], store["lng"] = cache[key]

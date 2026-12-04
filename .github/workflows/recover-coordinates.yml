@@ -5,16 +5,6 @@ on:
     secrets:
       KAKAO_REST_API_KEY:
         required: true
-  pull_request:
-    types: [opened]
-    branches: [main]
-  push:
-    branches: [codex/merchant-data-recovery]
-    paths:
-      - "scripts/geocode_recovery.py"
-      - "scripts/audit_recovery.py"
-      - "scripts/store_integrity.py"
-      - ".github/workflows/recover-coordinates.yml"
 
 permissions:
   contents: read
@@ -25,7 +15,7 @@ concurrency:
 
 jobs:
   recover:
-    if: github.ref == 'refs/heads/codex/merchant-data-recovery' || (github.head_ref == 'codex/merchant-data-recovery' && github.event.pull_request.head.repo.full_name == github.repository)
+    if: github.ref == 'refs/heads/codex/merchant-data-recovery'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:

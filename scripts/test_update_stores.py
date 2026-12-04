@@ -224,6 +224,48 @@ class IntegrityChecks(unittest.TestCase):
             self.assertEqual(before, [p.read_bytes() for p in files])
 
 class GeocodingRecoveryChecks(unittest.TestCase):
+    def test_masked_addresses_are_not_geocoded_in_staging(self):
+        from geocode_recovery import geocode_address, geocode_missing
+        store = {"address": "Road ***", "category": "market", "lat": 37.42, "lng": 127.12}
+        with patch("geocode_recovery.urlopen") as request, patch("geocode_recovery.geocode_address") as lookup:
+            self.assertEqual(geocode_address(store["address"], "dummy"), (None, "redacted_address"))
+            result = geocode_missing([store], "dummy", 10, 1, lambda _: None, lookup)
+        request.assert_not_called()
+        lookup.assert_not_called()
+        self.assertEqual(result["requestsCompleted"], 0)
+        self.assertIsNone(store["lat"])
+
+    def test_final_validation_keeps_source_and_validates_favorite_mapping(self):
+        from finalize_recovery import prepare_publication
+        from store_integrity import publication_errors
+        rows = [
+            {"id": "new", "name": "Mart", "category": "market", "address": "Road 1",
+             "postalCode": "", "referenceDate": "2026-11-19", "lat": 37.42, "lng": 127.12},
+            {"id": "masked", "name": "Masked", "category": "market", "address": "Road ***",
+             "postalCode": "", "referenceDate": "2026-11-19", "lat": 37.42, "lng": 127.12},
+        ]
+        source = {"metadata": {"datasetDate": "20261119", "endpointPath": "/new"}, "stores": rows}
+        baseline = {"stores": [dict(rows[0], id="old")]}
+        candidate = copy.deepcopy(source)
+        candidate["stores"][0]["id"] = "old"
+        original = copy.deepcopy(candidate)
+        report = {"idMigrations": [{"from": "new", "to": "old"}], "coordinatesAfter": 2}
+        with patch("finalize_recovery.publication_errors",
+                   side_effect=lambda stores, previous: publication_errors(stores, previous, 0)):
+            clean, summary = prepare_publication(candidate, report, source, baseline)
+        self.assertEqual(candidate, original)
+        self.assertEqual(len(clean["stores"]), 2)
+        self.assertEqual(summary["coordinatesAfter"], 1)
+        self.assertEqual(summary["maskedCoordinatesCleared"], 1)
+        self.assertIsNone(clean["stores"][1]["lat"])
+        self.assertEqual(clean["stores"][0]["id"], "old")
+        bad = copy.deepcopy(candidate)
+        bad["stores"][0]["name"] = "Changed"
+        with self.assertRaisesRegex(ValueError, "source fields"):
+            prepare_publication(bad, report, source, baseline)
+        with self.assertRaisesRegex(ValueError, "migration mapping"):
+            prepare_publication(candidate, dict(report, idMigrations=[]), source, baseline)
+
     def test_rehearsal_excludes_masked_taxi_even_with_existing_coordinates(self):
         from audit_recovery import rehearse
         taxi = TaxiFilterChecks()
@@ -304,6 +346,27 @@ class TaxiFilterChecks(unittest.TestCase):
         for address in (self.valid_address, "\uacbd\uae30 \uc131\ub0a8\uc2dc \uc57c\ud0d1\ub3d9 123-4",
                         "\uacbd\uae30 \uc131\ub0a8\uc2dc \uc0c8\ub098\ub9ac\ub85c15"):
             self.assertFalse(is_unlocatable_taxi(dict(self.taxi, address=address)))
+
+    def test_other_masked_merchants_remain_without_coordinates(self):
+        from store_integrity import clear_masked_coordinates, coordinate_cache, filter_map_stores, publication_errors
+        store = dict(self.taxi, category="market")
+        self.assertEqual(filter_map_stores([store]), ([store], []))
+        self.assertEqual(coordinate_cache([store]), {})
+        self.assertIn("Masked addresses must not have map coordinates.", publication_errors([store], [], 0))
+        self.assertEqual(clear_masked_coordinates([store]), 1)
+        self.assertIsNone(store["lat"])
+        self.assertIsNone(store["lng"])
+        self.assertEqual(store["geocodingStatus"], "redacted_address")
+        self.assertEqual(clear_masked_coordinates([store]), 0)
+
+    def test_masked_address_is_not_sent_to_regular_geocoder(self):
+        store = dict(self.taxi, category="market")
+        with patch.dict(os.environ, {"KAKAO_REST_API_KEY": "dummy"}, clear=True), \
+                patch.object(updater, "geocode_kakao") as lookup:
+            updater.enrich_coordinates([store], {store["address"]: (37.42, 127.12)}, 0, 10)
+        lookup.assert_not_called()
+        self.assertIsNone(store["lat"])
+        self.assertEqual(store["geocodingStatus"], "redacted_address")
 
     def test_masked_taxi_coordinates_are_not_reused(self):
         from store_integrity import coordinate_cache

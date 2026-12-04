@@ -9,7 +9,7 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 
-from store_integrity import coordinate_cache, coordinate_pair, filter_map_stores, match_text, preserve_store_ids, publication_errors
+from store_integrity import clear_masked_coordinates, coordinate_cache, coordinate_pair, filter_map_stores, match_text, preserve_store_ids, publication_errors
 from update_stores import SOURCE_CONTENT_FIELDS, row_signature
 
 
@@ -21,6 +21,7 @@ def rehearse(current: dict, baseline: dict) -> tuple[dict, dict]:
     candidate = copy.deepcopy(current)
     stores, excluded = filter_map_stores(candidate["stores"])
     candidate["stores"] = stores
+    cleared_masked_coordinates = clear_masked_coordinates(stores)
     previous = baseline["stores"]
     cache = coordinate_cache(previous + current["stores"])
     recovered = 0
@@ -53,6 +54,7 @@ def rehearse(current: dict, baseline: dict) -> tuple[dict, dict]:
         "excludedTaxiRows": len(excluded),
         "excludedTaxiCoordinates": sum(coordinate_pair(s) is not None for s in excluded),
         "excludedStoreIds": [s["id"] for s in excluded],
+        "maskedCoordinatesCleared": cleared_masked_coordinates,
         "coordinatesBefore": sum(coordinate_pair(s) is not None for s in current["stores"]),
         "coordinatesRecovered": recovered,
         "coordinatesAfter": count,

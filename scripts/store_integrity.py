@@ -13,13 +13,26 @@ def match_text(value: Any) -> str:
     return " ".join(unicodedata.normalize("NFC", str(value or "")).split())
 
 
+def has_masked_address(address: Any) -> bool:
+    return any(mask in match_text(address) for mask in ("*", "\uff0a", "\u25cf"))
+
+
+def clear_masked_coordinates(stores: list[dict]) -> int:
+    cleared = 0
+    for store in stores:
+        if has_masked_address(store.get("address")):
+            cleared += coordinate_pair(store) is not None
+            store.update(lat=None, lng=None, geocodingStatus="redacted_address")
+    return cleared
+
+
 def is_unlocatable_taxi(store: dict) -> bool:
     category = match_text(store.get("category")).replace(" ", "")
     if category not in {"\ud0dd\uc2dc", "\uac1c\uc778\ud0dd\uc2dc", "\ubc95\uc778\ud0dd\uc2dc"}:
         return False
     address = match_text(store.get("address"))
     # Masked addresses are not locations, even if an API returned a road centroid.
-    if not address or any(mask in address for mask in ("*", "\uff0a", "\u25cf")):
+    if not address or has_masked_address(address):
         return True
     return not re.search(
         r"(?:\ub85c|\uae38|\ub3d9|\ub9ac|\uac00|\uc74d|\uba74)\s*(?:\uc0b0\s*)?\d+(?:-\d+)?(?=$|\s|[,.(])",
@@ -49,7 +62,7 @@ def coordinate_pair(store: dict) -> tuple[float, float] | None:
 def coordinate_cache(stores: list[dict]) -> dict[str, tuple[float, float]]:
     candidates = defaultdict(set)
     for store in stores:
-        if is_unlocatable_taxi(store):
+        if is_unlocatable_taxi(store) or has_masked_address(store.get("address")):
             continue
         address, coordinate = match_text(store.get("address")), coordinate_pair(store)
         if address and coordinate is not None:
@@ -93,6 +106,8 @@ def publication_errors(stores: list[dict], previous: list[dict], minimum_coordin
         errors.append("Missing or invalid merchant ID.")
     if len(set(str(value) for value in ids)) != len(ids):
         errors.append("Duplicate merchant IDs.")
+    if any(has_masked_address(s.get("address")) and coordinate_pair(s) is not None for s in stores):
+        errors.append("Masked addresses must not have map coordinates.")
     coordinates = sum(coordinate_pair(s) is not None for s in stores)
     previous_coordinates = sum(coordinate_pair(s) is not None for s in previous)
     minimum = max(int(previous_coordinates * 0.95), minimum_coordinates)

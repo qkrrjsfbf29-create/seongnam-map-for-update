@@ -15,10 +15,12 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 from audit_recovery import rehearse
-from store_integrity import coordinate_pair, match_text, publication_errors
+from store_integrity import clear_masked_coordinates, coordinate_pair, has_masked_address, match_text, publication_errors
 
 
 def geocode_address(address: str, key: str) -> tuple[tuple[float, float] | None, str]:
+    if has_masked_address(address):
+        return None, "redacted_address"
     url = "https://dapi.kakao.com/v2/local/search/address.json?" + urlencode({"query": address})
     request = Request(url, headers={"Authorization": "KakaoAK " + key})
     try:
@@ -41,10 +43,11 @@ def geocode_address(address: str, key: str) -> tuple[tuple[float, float] | None,
 
 def geocode_missing(stores: list[dict], key: str, max_requests: int, workers: int,
                     checkpoint, lookup=geocode_address) -> dict:
+    clear_masked_coordinates(stores)
     groups = {}
     for store in stores:
         address = match_text(store.get("address"))
-        if coordinate_pair(store) is None and address:
+        if coordinate_pair(store) is None and address and not has_masked_address(address):
             groups.setdefault(address, []).append(store)
     addresses = iter(list(groups)[:max_requests])
     statistics = {"uniqueMissingAddresses": len(groups), "requestsCompleted": 0,
