@@ -6,9 +6,10 @@ import argparse
 import copy
 import hashlib
 import json
+from collections import Counter
 from pathlib import Path
 
-from store_integrity import clear_masked_coordinates, coordinate_pair, filter_map_stores, preserve_store_ids, publication_errors
+from store_integrity import clear_masked_coordinates, coordinate_pair, filter_map_stores, merge_favorite_aliases, preserve_store_ids, publication_errors
 from update_stores import SOURCE_FIELDS, write_outputs
 
 
@@ -36,10 +37,16 @@ def prepare_publication(candidate: dict, report: dict, source: dict, baseline: d
     coordinates = sum(coordinate_pair(s) is not None for s in clean["stores"])
     clean["metadata"].update(totalCount=len(expected), geocodedCount=coordinates,
                              sourceRowCount=len(source["stores"]), excludedRowCount=len(excluded))
+    clean["metadata"]["favoriteIdAliases"] = merge_favorite_aliases(
+        clean["stores"], [snapshot.get("metadata", {}).get("favoriteIdAliases", {})
+                          for snapshot in (source, baseline)], identity["migrations"])
     summary = copy.deepcopy(report)
     summary.update(status="validated_not_published", coordinatesBeforeFinalValidation=report["coordinatesAfter"],
                    maskedCoordinatesCleared=cleared, coordinatesAfter=coordinates,
                    missingCoordinates=len(expected) - coordinates, errors=[])
+    summary["favoriteAliases"] = len(clean["metadata"]["favoriteIdAliases"])
+    summary["missingCoordinateReasons"] = dict(Counter(
+        s.get("geocodingStatus", "unknown") for s in clean["stores"] if coordinate_pair(s) is None))
     return clean, summary
 
 
@@ -66,7 +73,8 @@ def main() -> int:
     clean, summary = prepare_publication(json.loads(candidate_bytes), report, source, baseline)
     summary["geocodingCandidateSHA256"] = hashlib.sha256(candidate_bytes).hexdigest()
     write_outputs(args.output_dir, source["metadata"]["datasetDate"], source["metadata"]["endpointPath"],
-                  clean["stores"], source_stores=source["stores"])
+                  clean["stores"], source_stores=source["stores"],
+                  favorite_aliases=clean["metadata"]["favoriteIdAliases"])
     summary["validatedFeedSHA256"] = hashlib.sha256((args.output_dir / "stores.json").read_bytes()).hexdigest()
     (args.output_dir / "recovery-report.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(json.dumps({k: v for k, v in summary.items() if k not in {"idMigrations", "excludedStoreIds"}}, indent=2))

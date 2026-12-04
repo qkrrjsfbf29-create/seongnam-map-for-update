@@ -174,6 +174,18 @@ class IntegrityChecks(unittest.TestCase):
         preserve_store_ids(current, [self.old])
         self.assertEqual([s["id"] for s in current], ["new", "another"])
 
+    def test_favorite_aliases_preserve_history_and_reject_unsafe_links(self):
+        from store_integrity import merge_favorite_aliases
+        stores = [dict(self.old), dict(self.old, id="other")]
+        aliases = merge_favorite_aliases(stores,
+            [{"legacy": "intermediate", "old": "other", "missing": "removed",
+              "cycleA": "cycleB", "cycleB": "cycleA"}],
+            [{"from": "intermediate", "to": "old"}, {"from": "new", "to": "old"}])
+        self.assertEqual(aliases, {"intermediate": "old", "legacy": "old", "new": "old"})
+        self.assertEqual(merge_favorite_aliases(stores, [aliases], []), aliases)
+        with self.assertRaisesRegex(ValueError, "Conflicting"):
+            merge_favorite_aliases(stores, [{"legacy": "old"}], [{"from": "legacy", "to": "other"}])
+
     def test_quality_guard_detects_coordinate_count_and_id_regressions(self):
         from store_integrity import publication_errors
         previous = [dict(self.old, id=str(i)) for i in range(100)]
@@ -211,7 +223,8 @@ class IntegrityChecks(unittest.TestCase):
                    updater.COL_CATEGORY: self.old["category"], updater.COL_ADDRESS: self.new["address"],
                    updater.COL_POSTAL_CODE: self.old["postalCode"], updater.COL_REFERENCE_DATE: "2026-11-19"}
             saved = dict(self.old, address=self.new["address"], referenceDate="2026-11-19")
-            updater.write_outputs(output, "20261119", "/new", [saved])
+            updater.write_outputs(output, "20261119", "/new", [saved],
+                                  favorite_aliases={updater.normalize_row(row)["id"]: "old", "previous-raw-id": "old"})
             files = [output / "stores.json", output / "stores.csv"]
             before = [p.read_bytes() for p in files]
             args = argparse.Namespace(output_dir=output, legacy_csv=output / "absent.csv",
@@ -257,6 +270,8 @@ class GeocodingRecoveryChecks(unittest.TestCase):
         self.assertEqual(len(clean["stores"]), 2)
         self.assertEqual(summary["coordinatesAfter"], 1)
         self.assertEqual(summary["maskedCoordinatesCleared"], 1)
+        self.assertEqual(summary["missingCoordinateReasons"], {"redacted_address": 1})
+        self.assertEqual(clean["metadata"]["favoriteIdAliases"], {"new": "old"})
         self.assertIsNone(clean["stores"][1]["lat"])
         self.assertEqual(clean["stores"][0]["id"], "old")
         bad = copy.deepcopy(candidate)

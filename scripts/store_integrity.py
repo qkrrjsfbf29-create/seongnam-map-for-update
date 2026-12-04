@@ -99,6 +99,32 @@ def preserve_store_ids(stores: list[dict], previous: list[dict]) -> dict:
     return {"preserved": preserved, "ambiguous": ambiguous, "migrations": migrations}
 
 
+def merge_favorite_aliases(stores: list[dict], histories: list[dict], migrations: list[dict]) -> dict[str, str]:
+    live_ids = {s["id"] for s in stores}
+    links = {}
+    entries = [(key, value) for history in histories if isinstance(history, dict)
+               for key, value in history.items()]
+    entries.extend((m.get("from"), m.get("to")) for m in migrations)
+    for old, new in entries:
+        if not isinstance(old, str) or not isinstance(new, str) or not old or not new or old == new:
+            continue
+        # A live merchant ID must never be redirected to another merchant.
+        if old in live_ids:
+            continue
+        if old in links and links[old] != new:
+            raise ValueError("Conflicting favorite ID aliases.")
+        links[old] = new
+    result = {}
+    for old in sorted(links):
+        target, visited = old, set()
+        while target not in live_ids and target in links and target not in visited:
+            visited.add(target)
+            target = links[target]
+        if target in live_ids:
+            result[old] = target
+    return result
+
+
 def publication_errors(stores: list[dict], previous: list[dict], minimum_coordinates: int = 25000) -> list[str]:
     errors = []
     ids = [s.get("id") for s in stores]

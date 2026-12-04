@@ -22,7 +22,7 @@ from urllib.error import HTTPError
 from urllib.parse import unquote, urlencode
 from urllib.request import Request, urlopen
 
-from store_integrity import coordinate_cache, filter_map_stores, has_masked_address, match_text, preserve_store_ids, publication_errors
+from store_integrity import coordinate_cache, filter_map_stores, has_masked_address, match_text, merge_favorite_aliases, preserve_store_ids, publication_errors
 
 OAS_URL = "https://infuser.odcloud.kr/oas/docs?namespace=15129267/v1"
 API_HOST = "https://api.odcloud.kr/api"
@@ -277,7 +277,8 @@ def report_source_check(previous: dict[str, Any] | None, dataset_date: str, endp
 
 
 def write_outputs(output_dir: Path, dataset_date: str, endpoint_path: str, stores: list[dict[str, Any]],
-                  *, source_stores: list[dict[str, Any]] | None = None) -> None:
+                  *, source_stores: list[dict[str, Any]] | None = None,
+                  favorite_aliases: dict[str, str] | None = None) -> None:
     source_stores = stores if source_stores is None else source_stores
     output_dir.mkdir(parents=True, exist_ok=True)
     generated_at = datetime.now(timezone.utc).isoformat()
@@ -295,6 +296,7 @@ def write_outputs(output_dir: Path, dataset_date: str, endpoint_path: str, store
             "sourceRowCount": len(source_stores),
             "excludedRowCount": len(source_stores) - len(stores),
             "sourceFingerprint": row_signature(source_stores, SOURCE_CONTENT_FIELDS),
+            "favoriteIdAliases": favorite_aliases or {},
             "geocodedCount": geocoded_count,
             "categories": categories,
             "notice": APP_NOTICE,
@@ -333,10 +335,12 @@ def main() -> int:
     previous = json.loads(previous_path.read_text(encoding="utf-8")) if previous_path.exists() else None
     baseline_path = getattr(args, "recovery_baseline", None)
     baseline = json.loads(baseline_path.read_text(encoding="utf-8")) if baseline_path else previous
+    migrations = []
     if baseline:
         if parse_reference_date(baseline["metadata"]["datasetDate"]) > parse_reference_date(dataset_date):
             raise RuntimeError("Recovery baseline is newer than the source.")
         identity = preserve_store_ids(stores, baseline["stores"])
+        migrations = identity["migrations"]
         print(f"Identity check: {identity['preserved']} preserved; {identity['ambiguous']} ambiguous.")
     status = report_source_check(previous, dataset_date, endpoint_path, source_stores)
     cache_paths = [args.output_dir / "stores.json", args.output_dir / "stores.csv"]
@@ -350,7 +354,11 @@ def main() -> int:
         errors.extend(publication_errors(stores, previous["stores"], MIN_PUBLISH_COORDINATES))
     if errors:
         raise RuntimeError("Publication blocked before writing outputs: " + "; ".join(errors))
+    favorite_aliases = merge_favorite_aliases(
+        stores, [(snapshot or {}).get("metadata", {}).get("favoriteIdAliases", {})
+                 for snapshot in (baseline, previous)], migrations)
     if (status == "source_unchanged"
+            and previous["metadata"].get("favoriteIdAliases", {}) == favorite_aliases
             and previous["metadata"].get("endpointPath") == endpoint_path
             and (args.output_dir / "stores.csv").is_file()
             and row_signature(previous["stores"], MAP_FIELDS) == row_signature(stores, MAP_FIELDS)):
@@ -358,7 +366,8 @@ def main() -> int:
         publication_summary("skipped; generatedAt preserved")
         return 0
 
-    write_outputs(args.output_dir, dataset_date, endpoint_path, stores, source_stores=source_stores)
+    write_outputs(args.output_dir, dataset_date, endpoint_path, stores, source_stores=source_stores,
+                  favorite_aliases=favorite_aliases)
     print("Publication: rebuilt app data.")
     publication_summary("rebuilt; generatedAt is the build time, not the source date")
     coordinate_count = sum(1 for store in stores if store["lat"] is not None and store["lng"] is not None)
