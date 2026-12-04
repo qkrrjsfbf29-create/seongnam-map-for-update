@@ -14,7 +14,7 @@ ADDRESS = re.compile(
     r"^(?:\uacbd\uae30|\uacbd\uae30\ub3c4)\s+\uc131\ub0a8\uc2dc\s+"
     r"(?P<district>\uc218\uc815\uad6c|\uc911\uc6d0\uad6c|\ubd84\ub2f9\uad6c)\s+"
     r"(?P<street>[^\s,()]+(?:\ub85c|\uae38|\ub3d9|\ub9ac|\uac00))\s+"
-    r"(?P<number>(?:\uc0b0\s*)?\d+(?:-\d+)?)(?=$|[\s,(])"
+    r"(?P<number>(?:\uc0b0\s*)?\d+(?:-\d+)?)(?:\ubc88\uc9c0)?(?=$|[\s,(])"
 )
 CORPORATE = r"(?:\uc8fc\uc2dd\ud68c\uc0ac|\uc720\ud55c\ud68c\uc0ac|\(\s*\uc8fc\s*\)|\(\s*\uc720\s*\)|\u3231)"
 
@@ -28,7 +28,10 @@ def address_key(value: str) -> tuple[str, str, str] | None:
         return None
     tail = text[found.end():]
     # Multiple house numbers or ranges are not a single verified building.
-    if re.match(r"\s*[,~/]\s*\d", tail) and not re.match(r"\s*,\s*\d+(?:\uce35|\ud638|\ub3d9)", tail):
+    unit_list = r"\s*,\s*(?:\d+(?:-\d+)?\s*[,~ ]\s*)*\d+(?:-\d+)?(?:\uce35|\ud638|\ub3d9)"
+    if re.match(r"\s*[,~/]\s*\d", tail) and not re.match(unit_list, tail):
+        return None
+    if re.search(r"\uc678\s*\d*\s*\ud544\uc9c0", tail):
         return None
     return found["district"], found["street"], found["number"].replace(" ", "")
 

@@ -431,6 +431,36 @@ class TaxiFilterChecks(unittest.TestCase):
                                  "same_date_source_changed")
 
 class KeywordRecoveryChecks(unittest.TestCase):
+    def test_keyword_evidence_must_reproduce_every_new_coordinate(self):
+        from recover_places import verify_keyword_audit
+        from test_kakao_places import ROAD, NAME
+        row = {"id": "a", "name": NAME, "address": ROAD, "lat": 37.44, "lng": 127.15,
+               "geocodingStatus": "geocoded_keyword_address_match"}
+        evidence = {"storeIds": ["a"], "sourceName": NAME, "sourceAddress": ROAD, "acceptedPlaceId": "1",
+                    "status": row["geocodingStatus"], "candidates": [{"id": "1", "place_name": NAME,
+                    "road_address_name": ROAD, "y": "37.44", "x": "127.15"}]}
+        verify_keyword_audit([row], [evidence])
+        for audit in ([], [evidence, evidence], [dict(evidence, sourceAddress=ROAD + "0")]):
+            with self.assertRaises(ValueError):
+                verify_keyword_audit([row], audit)
+        with self.assertRaises(ValueError):
+            verify_keyword_audit([dict(row, lat=37.45)], [evidence])
+
+    def test_resume_clears_ambiguous_multi_lot_match_with_audit(self):
+        from recover_places import revalidate_prior_matches
+        from test_kakao_places import ROAD, NAME
+        address = ROAD + " \uc6781\ud544\uc9c0"
+        row = {"id": "a", "name": NAME, "address": address, "lat": 37.44, "lng": 127.15,
+               "geocodingStatus": "geocoded_keyword_address_match"}
+        evidence = {"storeIds": ["a"], "sourceName": NAME, "sourceAddress": address, "acceptedPlaceId": "1",
+                    "status": row["geocodingStatus"], "candidates": [{"id": "1", "place_name": NAME,
+                    "road_address_name": ROAD, "y": "37.44", "x": "127.15"}]}
+        discarded = revalidate_prior_matches([row], [evidence])
+        self.assertEqual(len(discarded), 1)
+        self.assertIsNone(row["lat"])
+        self.assertEqual(row["id"], "a")
+        self.assertEqual(row["address"], address)
+
     def test_recovery_touches_only_missing_verified_rows(self):
         from recover_places import recover_missing_places
         from test_kakao_places import ROAD, NAME

@@ -30,8 +30,8 @@ jobs:
         run: python scripts/test_update_stores.py -v
       - uses: actions/download-artifact@v4
         with:
-          name: merchant-coordinate-recovery
-          run-id: 47243630248
+          name: merchant-keyword-recovery
+          run-id: 47347711961
           github-token: ${{ github.token }}
           path: input-recovery
       - name: Verify pinned source and completed geocoding artifact
@@ -41,13 +41,14 @@ jobs:
           printf '%s  %s\n' \
             977f12e6df7d7353360e28b961cae8295a3914345d5ae5a69b708740938556aa "$RUNNER_TEMP/baseline.json" \
             5a89158fd2c1d6eaf734b6199db29441ff86f964841668cda16b8b4ee78f93ef "$RUNNER_TEMP/current.json" \
-            38f7b4c8b1d720696afada8d72085a869e905d44098550425f3a9cddd41179c9 input-recovery/stores.candidate.json \
-            6f1b1441e16ab8d362ee970a5ed7ba7aeafd47aa884f40f75fa7170e03e6fd7f input-recovery/recovery-report.json | sha256sum --check
+            0c49a28670439e5067ce5b24452f8b5805c6e719cd076fb23cd62858c0ca867d input-recovery/keyword-recovery/stores.candidate.json \
+            2eff8b99d3628ed4a16c65c7014b6fd42053f1684fdbdd8dee850301aab88856 input-recovery/keyword-recovery/recovery-report.json \
+            18d2a1670532b7900dcfeb555f4e993c80f8485da1b3d966f088dafc56d84f9a input-recovery/keyword-recovery/keyword-audit.json | sha256sum --check
       - name: Search only address failures; keep verified matches
         env:
           KAKAO_REST_API_KEY: ${{ secrets.KAKAO_REST_API_KEY }}
         run: |
-          python -u scripts/recover_places.py --candidate input-recovery/stores.candidate.json --report input-recovery/recovery-report.json --source "$RUNNER_TEMP/current.json" --baseline "$RUNNER_TEMP/baseline.json" --output-dir keyword-recovery --workers 4 --max-requests 3000
+          python -u scripts/recover_places.py --candidate input-recovery/keyword-recovery/stores.candidate.json --report input-recovery/keyword-recovery/recovery-report.json --prior-audit input-recovery/keyword-recovery/keyword-audit.json --source "$RUNNER_TEMP/current.json" --baseline "$RUNNER_TEMP/baseline.json" --output-dir keyword-recovery --workers 4 --max-requests 300
       - name: Validate source identities and prepare staging feed
         run: |
           python scripts/finalize_recovery.py --candidate keyword-recovery/stores.candidate.json --report keyword-recovery/recovery-report.json --source "$RUNNER_TEMP/current.json" --baseline "$RUNNER_TEMP/baseline.json" --output-dir validated-keyword

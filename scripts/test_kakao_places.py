@@ -52,10 +52,15 @@ class KeywordChecks(unittest.TestCase):
             self.assertIsNone(self.choose(dict(self.document, place_name=name))[0])
 
     def test_lot_address_matches_only_same_exact_lot(self):
-        self.store["address"] = self.document["address_name"] + ", 2\uce35"
+        self.store["address"] = self.document["address_name"] + "\ubc88\uc9c0, 2\uce35"
         self.assertIsNotNone(self.choose(self.document)[0])
         self.store["address"] = self.store["address"].replace("361", "361-1")
         self.assertIsNone(self.choose(self.document)[0])
+
+    def test_explicit_unit_numbers_do_not_change_building(self):
+        for tail in (", 101-3\ud638", ", 101,102,103\ud638", ", 1, 2\uce35"):
+            self.assertEqual(places.address_key(ROAD + tail), places.address_key(ROAD))
+        self.assertIsNone(places.address_key(ROAD + " \uc6781\ud544\uc9c0"))
 
     def test_masked_incomplete_and_multiple_numbers_not_eligible(self):
         for address in (ROAD.replace("286", "***"), ROAD.replace("286", ""), ROAD + ", 288",
