@@ -1,0 +1,48 @@
+name: Stage merchant coordinate recovery
+
+on:
+  push:
+    branches: [codex/merchant-data-recovery]
+    paths:
+      - "scripts/geocode_recovery.py"
+      - "scripts/audit_recovery.py"
+      - "scripts/store_integrity.py"
+      - ".github/workflows/recover-coordinates.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: merchant-coordinate-recovery
+  cancel-in-progress: false
+
+jobs:
+  recover:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Test before making API requests
+        run: python scripts/test_update_stores.py -v
+      - name: Read pinned public snapshots
+        run: |
+          git show 8062b88ad919ef0704881f01e14fc2a54a2aa28b:stores.json > "$RUNNER_TEMP/baseline.json"
+          git show ae54e8220f3fdc96e85ecd7a409e568baa45e589:stores.json > "$RUNNER_TEMP/current.json"
+      - name: Recover and geocode staging data only
+        env:
+          KAKAO_REST_API_KEY: ${{ secrets.KAKAO_REST_API_KEY }}
+        run: |
+          python -u scripts/geocode_recovery.py --current "$RUNNER_TEMP/current.json" --baseline "$RUNNER_TEMP/baseline.json" --output-dir recovery --workers 4 --max-requests 10000
+      - name: Preserve checkpoint for review or resumption
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: merchant-coordinate-recovery
+          path: recovery/*.json
+          retention-days: 7
+          if-no-files-found: warn

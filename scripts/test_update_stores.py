@@ -87,7 +87,7 @@ class SourceChecks(unittest.TestCase):
                     patch.object(updater, "parse_args", return_value=args), \
                     patch.object(updater, "fetch_public_data", return_value=("20251123", "/test", [self.row])), \
                     patch.object(updater, "enrich_coordinates", side_effect=enrich), \
-                    patch.object(updater, "MIN_COORDINATE_CACHE", 0, create=True), redirect_stdout(io.StringIO()):
+                    patch.object(updater, "MIN_PUBLISH_COORDINATES", 0), redirect_stdout(io.StringIO()):
                 self.assertEqual(updater.main(), 0)
             after = [p.read_bytes() for p in paths]
             summary = (output / "summary.md").read_text()
@@ -120,6 +120,151 @@ class SourceChecks(unittest.TestCase):
             updater.enrich_coordinates(stores, {self.store["address"]: (37.42, 127.12)}, 0, 0)
         lookup.assert_not_called()
         self.assertEqual(stores[0]["lat"], 37.42)
+
+
+
+class IntegrityChecks(unittest.TestCase):
+    def setUp(self):
+        self.old = {"id": "old", "name": "Test Mart", "address": "Road 10,  201 (Town)",
+                    "category": "market", "postalCode": "13437", "referenceDate": "2025-11-23",
+                    "lat": 37.42, "lng": 127.12, "geocodingStatus": "cached"}
+        self.new = dict(self.old, id="new", address="Road 10, 201 (Town)", lat=None, lng=None)
+
+    def test_whitespace_only_match_preserves_units(self):
+        from store_integrity import coordinate_cache, match_text
+        cache = coordinate_cache([self.old])
+        self.assertIn(match_text(self.new["address"]), cache)
+        self.assertNotIn(match_text("Road 10, 202 (Town)"), cache)
+        self.assertNotIn(match_text("Road 10"), cache)
+        self.assertEqual(match_text(" A\t B\n C "), "A B C")
+
+    def test_conflicting_and_invalid_coordinates_are_not_reused(self):
+        from store_integrity import coordinate_cache
+        conflict = dict(self.new, lat=37.5, lng=127.12)
+        self.assertEqual(coordinate_cache([self.old, conflict]), {})
+        for lat, lng in [(float("nan"), 127), (37, float("inf")), (91, 127), (True, 127), (37, None)]:
+            self.assertEqual(coordinate_cache([dict(self.old, lat=lat, lng=lng)]), {})
+
+    def test_json_and_csv_cache_conflict_is_not_order_dependent(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)
+            (path / "old.json").write_text(json.dumps({"stores": [self.old]}))
+            (path / "new.csv").write_text("address,lat,lng\n\"Road 10, 201 (Town)\",37.5,127.12\n")
+            for paths in ([path / "old.json", path / "new.csv"], [path / "new.csv", path / "old.json"]):
+                self.assertEqual(updater.load_coordinate_cache(paths), {})
+
+    def test_id_survives_sequence_category_and_date_changes(self):
+        from store_integrity import preserve_store_ids
+        store = dict(self.new, category="new category", referenceDate="2026-11-19")
+        result = preserve_store_ids([store], [self.old])
+        self.assertEqual(store["id"], "old")
+        self.assertEqual(result["migrations"], [{"from": "new", "to": "old"}])
+        self.assertEqual(preserve_store_ids([store], [self.old])["migrations"], [])
+
+    def test_identity_requires_unique_name_and_full_address(self):
+        from store_integrity import preserve_store_ids
+        for store in (dict(self.new, name="Other"), dict(self.new, address="Road 10, 202 (Town)")):
+            preserve_store_ids([store], [self.old])
+            self.assertEqual(store["id"], "new")
+        store = dict(self.new)
+        result = preserve_store_ids([store], [self.old, dict(self.old, id="other")])
+        self.assertEqual(store["id"], "new")
+        self.assertEqual(result["ambiguous"], 1)
+        current = [dict(self.new), dict(self.new, id="another")]
+        preserve_store_ids(current, [self.old])
+        self.assertEqual([s["id"] for s in current], ["new", "another"])
+
+    def test_quality_guard_detects_coordinate_count_and_id_regressions(self):
+        from store_integrity import publication_errors
+        previous = [dict(self.old, id=str(i)) for i in range(100)]
+        current = [dict(s) for s in previous]
+        for s in current[:6]:
+            s.update(lat=None, lng=None)
+        self.assertTrue(any("Coordinate coverage" in e for e in publication_errors(current, previous, 0)))
+        self.assertTrue(any("Merchant count" in e for e in publication_errors(current[:80], previous, 0)))
+        self.assertTrue(any("Duplicate" in e for e in publication_errors([self.old, self.old], [], 0)))
+        self.assertTrue(any("different name/address" in e for e in publication_errors([dict(self.old, name="Other")], [self.old], 0)))
+        self.assertFalse(publication_errors(previous, previous, 0))
+
+    def test_failed_quality_check_does_not_overwrite_published_files(self):
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder)
+            updater.write_outputs(output, "20251123", "/test", [self.old])
+            files = [output / "stores.json", output / "stores.csv"]
+            before = [p.read_bytes() for p in files]
+            row = {updater.COL_SEQUENCE: "2", updater.COL_NAME: "Other",
+                   updater.COL_ADDRESS: "Different road", updater.COL_REFERENCE_DATE: "2026-11-19"}
+            args = argparse.Namespace(output_dir=output, legacy_csv=output / "absent.csv",
+                                      geocode_delay=0, max_geocode=0, recovery_baseline=None)
+            with patch.dict(os.environ, {"DATA_GO_KR_API_KEY": "dummy"}, clear=True), \
+                    patch.object(updater, "parse_args", return_value=args), \
+                    patch.object(updater, "fetch_public_data", return_value=("20261119", "/new", [row])), \
+                    patch.object(updater, "MIN_PUBLISH_COORDINATES", 1), redirect_stdout(io.StringIO()):
+                with self.assertRaisesRegex(RuntimeError, "Publication blocked"):
+                    updater.main()
+            self.assertEqual(before, [p.read_bytes() for p in files])
+
+    def test_new_snapshot_id_reuse_is_a_noop_on_the_next_refresh(self):
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder)
+            row = {updater.COL_SEQUENCE: "999", updater.COL_NAME: self.old["name"],
+                   updater.COL_CATEGORY: self.old["category"], updater.COL_ADDRESS: self.new["address"],
+                   updater.COL_POSTAL_CODE: self.old["postalCode"], updater.COL_REFERENCE_DATE: "2026-11-19"}
+            saved = dict(self.old, address=self.new["address"], referenceDate="2026-11-19")
+            updater.write_outputs(output, "20261119", "/new", [saved])
+            files = [output / "stores.json", output / "stores.csv"]
+            before = [p.read_bytes() for p in files]
+            args = argparse.Namespace(output_dir=output, legacy_csv=output / "absent.csv",
+                                      geocode_delay=0, max_geocode=0, recovery_baseline=None)
+            with patch.dict(os.environ, {"DATA_GO_KR_API_KEY": "dummy"}, clear=True), \
+                    patch.object(updater, "parse_args", return_value=args), \
+                    patch.object(updater, "fetch_public_data", return_value=("20261119", "/new", [row])), \
+                    patch.object(updater, "MIN_PUBLISH_COORDINATES", 0), redirect_stdout(io.StringIO()):
+                self.assertEqual(updater.main(), 0)
+            self.assertEqual(before, [p.read_bytes() for p in files])
+
+class GeocodingRecoveryChecks(unittest.TestCase):
+    def test_deduplicates_whitespace_and_reuses_valid_coordinates(self):
+        from geocode_recovery import geocode_missing
+        stores = [{"address": "Road  1", "lat": None, "lng": None},
+                  {"address": "Road 1", "lat": None, "lng": None},
+                  {"address": "Road 2", "lat": 37.42, "lng": 127.12}]
+        with patch("geocode_recovery.time.sleep"), patch("geocode_recovery.geocode_address") as unused:
+            calls = []
+            def lookup(address, key):
+                calls.append(address)
+                return (37.42, 127.12), "geocoded"
+            stats = geocode_missing(stores, "dummy", 10, 2, lambda _: None, lookup)
+        self.assertEqual(calls, ["Road 1"])
+        self.assertEqual(stats["rowsGeocoded"], 2)
+        self.assertFalse(stats["budgetExhausted"])
+
+    def test_request_budget_and_api_failure_stop_more_requests(self):
+        from geocode_recovery import geocode_missing
+        stores = [{"address": f"Road {i}", "lat": None, "lng": None} for i in range(10)]
+        with patch("geocode_recovery.time.sleep"):
+            stats = geocode_missing(stores, "dummy", 2, 1, lambda _: None,
+                                    lambda *_: (None, "not_found"))
+        self.assertEqual(stats["requestsCompleted"], 2)
+        self.assertTrue(stats["budgetExhausted"])
+        def fail(*_):
+            raise RuntimeError("Kakao HTTP 429; stopped without publishing.")
+        with patch("geocode_recovery.time.sleep"):
+            stats = geocode_missing(stores, "dummy", 10, 1, lambda _: None, fail)
+        self.assertEqual(stats["requestsCompleted"], 1)
+        self.assertIn("429", stats["fatalError"])
+
+    def test_geocoding_rejects_other_cities_and_invalid_responses(self):
+        from geocode_recovery import geocode_address
+        document = {"x": "127.12", "y": "37.42", "address": {"region_2depth_name": "\uc131\ub0a8\uc2dc \ubd84\ub2f9\uad6c"}}
+        with patch("geocode_recovery.urlopen", return_value=io.StringIO(json.dumps({"documents": [document]}))):
+            self.assertEqual(geocode_address("Road", "dummy"), ((37.42, 127.12), "geocoded"))
+        document["address"]["region_2depth_name"] = "Other city"
+        with patch("geocode_recovery.urlopen", return_value=io.StringIO(json.dumps({"documents": [document]}))):
+            self.assertEqual(geocode_address("Road", "dummy"), (None, "outside_seongnam"))
+        with patch("geocode_recovery.urlopen", return_value=io.StringIO("{}")):
+            with self.assertRaises(RuntimeError):
+                geocode_address("Road", "dummy")
 
 
 if __name__ == "__main__":
