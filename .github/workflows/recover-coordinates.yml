@@ -1,6 +1,9 @@
 name: Stage merchant coordinate recovery
 
 on:
+  pull_request:
+    types: [opened]
+    branches: [main]
   push:
     branches: [codex/merchant-data-recovery]
     paths:
@@ -18,6 +21,7 @@ concurrency:
 
 jobs:
   recover:
+    if: github.event_name == 'push' || (github.head_ref == 'codex/merchant-data-recovery' && github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
