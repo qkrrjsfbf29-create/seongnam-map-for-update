@@ -1,0 +1,25 @@
+name: Diagnose one merchant address
+
+on:
+  push:
+    branches: [codex/merchant-data-recovery]
+    paths:
+      - scripts/probe_geocoding.py
+      - .github/workflows/probe-address.yml
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Compare full address, base address and keyword lookup
+        env:
+          KAKAO_REST_API_KEY: ${{ secrets.KAKAO_REST_API_KEY }}
+        run: python scripts/probe_geocoding.py
