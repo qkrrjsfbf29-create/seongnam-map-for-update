@@ -22,7 +22,7 @@ from urllib.error import HTTPError
 from urllib.parse import unquote, urlencode
 from urllib.request import Request, urlopen
 
-from store_integrity import coordinate_cache, match_text, preserve_store_ids, publication_errors
+from store_integrity import coordinate_cache, filter_map_stores, match_text, preserve_store_ids, publication_errors
 
 OAS_URL = "https://infuser.odcloud.kr/oas/docs?namespace=15129267/v1"
 API_HOST = "https://api.odcloud.kr/api"
@@ -145,7 +145,8 @@ def load_coordinate_cache(paths: list[Path]) -> dict[str, tuple[float, float]]:
                 lat = as_float(first_present(store.get("lat"), store.get("latitude"), store.get(COL_LATITUDE)))
                 lng = as_float(first_present(store.get("lng"), store.get("longitude"), store.get(COL_LONGITUDE)))
                 if address and lat is not None and lng is not None:
-                    candidates.append({"address": address, "lat": lat, "lng": lng})
+                    candidates.append({"address": address, "lat": lat, "lng": lng,
+                                       "category": store.get("category") or store.get(COL_CATEGORY)})
         elif path.suffix.lower() == ".csv":
             with path.open("r", encoding="utf-8-sig", newline="") as handle:
                 for row in csv.DictReader(handle):
@@ -153,7 +154,8 @@ def load_coordinate_cache(paths: list[Path]) -> dict[str, tuple[float, float]]:
                     lat = as_float(first_present(row.get("lat"), row.get("latitude"), row.get(COL_LATITUDE)))
                     lng = as_float(first_present(row.get("lng"), row.get("longitude"), row.get(COL_LONGITUDE)))
                     if address and lat is not None and lng is not None:
-                        candidates.append({"address": address, "lat": lat, "lng": lng})
+                        candidates.append({"address": address, "lat": lat, "lng": lng,
+                                           "category": row.get("category") or row.get(COL_CATEGORY)})
     return coordinate_cache(candidates)
 
 
@@ -215,6 +217,7 @@ def row_signature(stores: list[dict[str, Any]], fields: tuple[str, ...]) -> str:
 
 
 SOURCE_FIELDS = ("id", "name", "category", "postalCode", "address", "referenceDate")
+SOURCE_CONTENT_FIELDS = SOURCE_FIELDS[1:]
 MAP_FIELDS = SOURCE_FIELDS + ("lat", "lng")
 
 
@@ -236,7 +239,11 @@ def report_source_check(previous: dict[str, Any] | None, dataset_date: str, endp
     if age_days < 0:
         raise RuntimeError(f"Public dataset has a future reference date: {dataset_date}.")
 
-    fingerprint = row_signature(stores, SOURCE_FIELDS)
+    fingerprint = row_signature(stores, SOURCE_CONTENT_FIELDS)
+    previous_fingerprint = (
+        previous["metadata"].get("sourceFingerprint")
+        or row_signature(previous["stores"], SOURCE_CONTENT_FIELDS)
+    ) if previous else None
     previous_date = previous["metadata"]["datasetDate"] if previous else None
     previous_day = parse_reference_date(previous_date) if previous_date else None
     if previous_day and reference_day < previous_day:
@@ -246,7 +253,7 @@ def report_source_check(previous: dict[str, Any] | None, dataset_date: str, endp
         status = "first_snapshot"
     elif reference_day > previous_day:
         status = "new_reference_date"
-    elif fingerprint != row_signature(previous["stores"], SOURCE_FIELDS):
+    elif fingerprint != previous_fingerprint:
         status = "same_date_source_changed"
     else:
         status = "source_unchanged"
@@ -266,7 +273,9 @@ def report_source_check(previous: dict[str, Any] | None, dataset_date: str, endp
     return status
 
 
-def write_outputs(output_dir: Path, dataset_date: str, endpoint_path: str, stores: list[dict[str, Any]]) -> None:
+def write_outputs(output_dir: Path, dataset_date: str, endpoint_path: str, stores: list[dict[str, Any]],
+                  *, source_stores: list[dict[str, Any]] | None = None) -> None:
+    source_stores = stores if source_stores is None else source_stores
     output_dir.mkdir(parents=True, exist_ok=True)
     generated_at = datetime.now(timezone.utc).isoformat()
     geocoded_count = sum(1 for store in stores if store["lat"] is not None and store["lng"] is not None)
@@ -280,6 +289,9 @@ def write_outputs(output_dir: Path, dataset_date: str, endpoint_path: str, store
             "endpointPath": endpoint_path,
             "generatedAt": generated_at,
             "totalCount": len(stores),
+            "sourceRowCount": len(source_stores),
+            "excludedRowCount": len(source_stores) - len(stores),
+            "sourceFingerprint": row_signature(source_stores, SOURCE_CONTENT_FIELDS),
             "geocodedCount": geocoded_count,
             "categories": categories,
             "notice": APP_NOTICE,
@@ -311,7 +323,9 @@ def main() -> int:
         print("DATA_GO_KR_API_KEY is required.", file=sys.stderr)
         return 2
     dataset_date, endpoint_path, raw_rows = fetch_public_data(service_key)
-    stores = [normalize_row(row) for row in raw_rows]
+    source_stores = [normalize_row(row) for row in raw_rows]
+    stores, excluded = filter_map_stores(source_stores)
+    print(f"Map filter: {len(excluded)} taxis with incomplete or masked addresses excluded.")
     previous_path = args.output_dir / "stores.json"
     previous = json.loads(previous_path.read_text(encoding="utf-8")) if previous_path.exists() else None
     baseline_path = getattr(args, "recovery_baseline", None)
@@ -321,7 +335,7 @@ def main() -> int:
             raise RuntimeError("Recovery baseline is newer than the source.")
         identity = preserve_store_ids(stores, baseline["stores"])
         print(f"Identity check: {identity['preserved']} preserved; {identity['ambiguous']} ambiguous.")
-    status = report_source_check(previous, dataset_date, endpoint_path, stores)
+    status = report_source_check(previous, dataset_date, endpoint_path, source_stores)
     cache_paths = [args.output_dir / "stores.json", args.output_dir / "stores.csv"]
     if baseline_path:
         cache_paths.append(baseline_path)
@@ -341,7 +355,7 @@ def main() -> int:
         publication_summary("skipped; generatedAt preserved")
         return 0
 
-    write_outputs(args.output_dir, dataset_date, endpoint_path, stores)
+    write_outputs(args.output_dir, dataset_date, endpoint_path, stores, source_stores=source_stores)
     print("Publication: rebuilt app data.")
     publication_summary("rebuilt; generatedAt is the build time, not the source date")
     coordinate_count = sum(1 for store in stores if store["lat"] is not None and store["lng"] is not None)

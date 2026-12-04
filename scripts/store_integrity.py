@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+import re
 import unicodedata
 from collections import defaultdict
 from typing import Any
@@ -10,6 +11,27 @@ from typing import Any
 def match_text(value: Any) -> str:
     # Only whitespace and Unicode composition; retain building, floor and unit.
     return " ".join(unicodedata.normalize("NFC", str(value or "")).split())
+
+
+def is_unlocatable_taxi(store: dict) -> bool:
+    category = match_text(store.get("category")).replace(" ", "")
+    if category not in {"\ud0dd\uc2dc", "\uac1c\uc778\ud0dd\uc2dc", "\ubc95\uc778\ud0dd\uc2dc"}:
+        return False
+    address = match_text(store.get("address"))
+    # Masked addresses are not locations, even if an API returned a road centroid.
+    if not address or any(mask in address for mask in ("*", "\uff0a", "\u25cf")):
+        return True
+    return not re.search(
+        r"(?:\ub85c|\uae38|\ub3d9|\ub9ac|\uac00|\uc74d|\uba74)\s*(?:\uc0b0\s*)?\d+(?:-\d+)?(?=$|\s|[,.(])",
+        address,
+    )
+
+
+def filter_map_stores(stores: list[dict]) -> tuple[list[dict], list[dict]]:
+    included, excluded = [], []
+    for store in stores:
+        (excluded if is_unlocatable_taxi(store) else included).append(store)
+    return included, excluded
 
 
 def coordinate_pair(store: dict) -> tuple[float, float] | None:
@@ -27,6 +49,8 @@ def coordinate_pair(store: dict) -> tuple[float, float] | None:
 def coordinate_cache(stores: list[dict]) -> dict[str, tuple[float, float]]:
     candidates = defaultdict(set)
     for store in stores:
+        if is_unlocatable_taxi(store):
+            continue
         address, coordinate = match_text(store.get("address")), coordinate_pair(store)
         if address and coordinate is not None:
             candidates[address].add(coordinate)

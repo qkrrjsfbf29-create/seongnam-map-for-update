@@ -224,6 +224,23 @@ class IntegrityChecks(unittest.TestCase):
             self.assertEqual(before, [p.read_bytes() for p in files])
 
 class GeocodingRecoveryChecks(unittest.TestCase):
+    def test_rehearsal_excludes_masked_taxi_even_with_existing_coordinates(self):
+        from audit_recovery import rehearse
+        taxi = TaxiFilterChecks()
+        taxi.setUp()
+        valid = dict(taxi.taxi, id="valid", name="Office", address=taxi.valid_address)
+        current = {"metadata": {"datasetDate": "20261119"}, "stores": [taxi.taxi, valid]}
+        original = copy.deepcopy(current)
+        baseline = {"metadata": {"datasetDate": "20251123"}, "stores": []}
+        candidate, report = rehearse(current, baseline)
+        self.assertEqual(current, original)
+        self.assertEqual(candidate["stores"], [valid])
+        self.assertEqual(candidate["metadata"]["totalCount"], 1)
+        self.assertEqual(candidate["metadata"]["sourceRowCount"], 2)
+        self.assertEqual(report["excludedTaxiRows"], 1)
+        self.assertEqual(report["excludedTaxiCoordinates"], 1)
+        self.assertEqual(report["excludedStoreIds"], ["taxi"])
+
     def test_deduplicates_whitespace_and_reuses_valid_coordinates(self):
         from geocode_recovery import geocode_missing
         stores = [{"address": "Road  1", "lat": None, "lng": None},
@@ -266,6 +283,73 @@ class GeocodingRecoveryChecks(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 geocode_address("Road", "dummy")
 
+
+class TaxiFilterChecks(unittest.TestCase):
+    def setUp(self):
+        self.taxi = {"id": "taxi", "name": "Taxi", "category": "\ud0dd\uc2dc",
+                     "address": "\uacbd\uae30\ub3c4 \uc131\ub0a8\uc2dc \uc911\uc6d0\uad6c \uad11\uba85\ub85c ***",
+                     "postalCode": "13437", "referenceDate": "2026-11-19",
+                     "lat": 37.42, "lng": 127.12}
+        self.valid_address = "\uacbd\uae30 \uc131\ub0a8\uc2dc \ubd84\ub2f9\uad6c \uc0c8\ub098\ub9ac\ub85c 15 (\uc57c\ud0d1\ub3d9)"
+
+    def test_only_taxis_with_unusable_addresses_are_excluded(self):
+        from store_integrity import filter_map_stores, is_unlocatable_taxi
+        for address in ("", None, "-", self.taxi["address"],
+                        "\uacbd\uae30 \uc131\ub0a8\uc2dc \uc911\uc6d0\uad6c",
+                        "\uacbd\uae30 \uc6a9\uc778\uc2dc \ub3d9\ubc317\ub85c"):
+            self.assertTrue(is_unlocatable_taxi(dict(self.taxi, address=address)))
+        valid = dict(self.taxi, address=self.valid_address)
+        other = dict(self.taxi, category="restaurant", name="Taxi Restaurant")
+        self.assertEqual(filter_map_stores([self.taxi, valid, other]), ([valid, other], [self.taxi]))
+        for address in (self.valid_address, "\uacbd\uae30 \uc131\ub0a8\uc2dc \uc57c\ud0d1\ub3d9 123-4",
+                        "\uacbd\uae30 \uc131\ub0a8\uc2dc \uc0c8\ub098\ub9ac\ub85c15"):
+            self.assertFalse(is_unlocatable_taxi(dict(self.taxi, address=address)))
+
+    def test_masked_taxi_coordinates_are_not_reused(self):
+        from store_integrity import coordinate_cache
+        self.assertEqual(coordinate_cache([self.taxi]), {})
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "old.json"
+            path.write_text(json.dumps({"stores": [self.taxi]}))
+            self.assertEqual(updater.load_coordinate_cache([path]), {})
+
+    def test_refresh_filters_before_geocoding_and_remains_a_noop(self):
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder)
+            rows = [
+                {updater.COL_SEQUENCE: "1", updater.COL_NAME: "Mart", updater.COL_CATEGORY: "market",
+                 updater.COL_ADDRESS: self.valid_address, updater.COL_REFERENCE_DATE: "2026-11-19"},
+                {updater.COL_SEQUENCE: "2", updater.COL_NAME: "Taxi", updater.COL_CATEGORY: self.taxi["category"],
+                 updater.COL_ADDRESS: self.taxi["address"], updater.COL_REFERENCE_DATE: "2026-11-19"},
+            ]
+            saved = [updater.normalize_row(row) for row in rows]
+            for store in saved:
+                store.update(lat=37.42, lng=127.12, geocodingStatus="cached")
+            updater.write_outputs(output, "20261119", "/new", saved)
+            args = argparse.Namespace(output_dir=output, legacy_csv=output / "absent.csv",
+                                      geocode_delay=0, max_geocode=0, recovery_baseline=None)
+            with patch.dict(os.environ, {"DATA_GO_KR_API_KEY": "dummy", "KAKAO_REST_API_KEY": "dummy"}, clear=True), \
+                    patch.object(updater, "parse_args", return_value=args), \
+                    patch.object(updater, "fetch_public_data", return_value=("20261119", "/new", rows)), \
+                    patch.object(updater, "MIN_PUBLISH_COORDINATES", 0), \
+                    patch.object(updater, "geocode_kakao") as lookup, redirect_stdout(io.StringIO()):
+                self.assertEqual(updater.main(), 0)
+                first = (output / "stores.json").read_bytes()
+                first_csv = (output / "stores.csv").read_bytes()
+                self.assertEqual(updater.main(), 0)
+                self.assertEqual(first, (output / "stores.json").read_bytes())
+                self.assertEqual(first_csv, (output / "stores.csv").read_bytes())
+                lookup.assert_not_called()
+                payload = json.loads(first)
+                self.assertEqual(payload["metadata"]["totalCount"], 1)
+                self.assertEqual(payload["metadata"]["sourceRowCount"], 2)
+                self.assertEqual(payload["metadata"]["excludedRowCount"], 1)
+                self.assertEqual(payload["metadata"]["categories"], ["market"])
+                self.assertEqual(payload["stores"][0]["name"], "Mart")
+                changed_source = [updater.normalize_row(row) for row in rows]
+                changed_source[1]["name"] = "Changed excluded taxi"
+                self.assertEqual(updater.report_source_check(payload, "20261119", "/new", changed_source),
+                                 "same_date_source_changed")
 
 if __name__ == "__main__":
     unittest.main()

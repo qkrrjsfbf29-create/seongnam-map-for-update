@@ -133,7 +133,7 @@ def main() -> int:
 
     checkpoint({"requestsCompleted": 0})
     statistics = geocode_missing(candidate["stores"], key, args.max_requests, args.workers, checkpoint)
-    summary = {k: v for k, v in report.items() if k != "idMigrations"}
+    summary = {k: v for k, v in report.items() if k not in {"idMigrations", "excludedStoreIds"}}
     print(json.dumps(summary, ensure_ascii=False, indent=2), flush=True)
     if path := os.getenv("GITHUB_STEP_SUMMARY"):
         with open(path, "a", encoding="utf-8") as output:
