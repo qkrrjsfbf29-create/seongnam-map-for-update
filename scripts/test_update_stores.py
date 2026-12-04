@@ -10,6 +10,7 @@ import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
+from test_kakao_places import KeywordChecks
 
 spec = importlib.util.spec_from_file_location("updater", Path(__file__).with_name("update_stores.py"))
 updater = importlib.util.module_from_spec(spec)
@@ -428,6 +429,44 @@ class TaxiFilterChecks(unittest.TestCase):
                 changed_source[1]["name"] = "Changed excluded taxi"
                 self.assertEqual(updater.report_source_check(payload, "20261119", "/new", changed_source),
                                  "same_date_source_changed")
+
+class KeywordRecoveryChecks(unittest.TestCase):
+    def test_recovery_touches_only_missing_verified_rows(self):
+        from recover_places import recover_missing_places
+        from test_kakao_places import ROAD, NAME
+        row = {"id": "a", "name": NAME, "address": ROAD, "lat": None, "lng": None, "geocodingStatus": "not_found"}
+        rows = [row, dict(row, id="b"), dict(row, id="existing", lat=37.4, lng=127.1),
+                dict(row, id="masked", address=ROAD.replace("286", "***")),
+                dict(row, id="outside", geocodingStatus="outside_seongnam")]
+        before = copy.deepcopy(rows)
+        with patch("recover_places.time.sleep"), patch("recover_places.geocode_place") as unused:
+            lookup = lambda store, key: ((37.44, 127.15), "geocoded_keyword_address_match", {"acceptedPlaceId": "1"})
+            result = recover_missing_places(rows, "dummy", 10, 1, lambda *args: None, lookup)
+        self.assertEqual(result["requestsCompleted"], 1)
+        self.assertEqual(result["rowsRecovered"], 2)
+        self.assertFalse(result["budgetExhausted"])
+        self.assertEqual(rows[2], before[2])
+        self.assertIsNone(rows[3]["lat"])
+        self.assertEqual(rows[4], before[4])
+        for original, current in zip(before, rows):
+            for field in ("id", "name", "address"):
+                self.assertEqual(original[field], current[field])
+
+    def test_recovery_budget_and_fatal_errors_prevent_completion(self):
+        from recover_places import recover_missing_places
+        from test_kakao_places import ROAD, NAME
+        for fatal in (False, True):
+            rows = [{"id": str(i), "name": NAME + str(i), "address": ROAD,
+                     "lat": None, "lng": None, "geocodingStatus": "not_found"} for i in range(3)]
+            with patch("recover_places.time.sleep"), patch("recover_places.geocode_place") as lookup:
+                if fatal:
+                    lookup.side_effect = RuntimeError("No credentials in output")
+                else:
+                    lookup.return_value = (None, "keyword_not_found", {})
+                result = recover_missing_places(rows, "dummy", 1, 1, lambda *args: None, lookup)
+            self.assertEqual(lookup.call_count, 1)
+            self.assertTrue(result["budgetExhausted"])
+            self.assertEqual(bool(result["fatalError"]), fatal)
 
 if __name__ == "__main__":
     unittest.main()

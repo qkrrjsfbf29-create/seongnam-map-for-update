@@ -23,6 +23,7 @@ from urllib.parse import unquote, urlencode
 from urllib.request import Request, urlopen
 
 from store_integrity import coordinate_cache, filter_map_stores, has_masked_address, match_text, merge_favorite_aliases, preserve_store_ids, publication_errors
+from kakao_places import eligible as place_eligible, geocode_place
 
 OAS_URL = "https://infuser.odcloud.kr/oas/docs?namespace=15129267/v1"
 API_HOST = "https://api.odcloud.kr/api"
@@ -209,6 +210,15 @@ def enrich_coordinates(
             geocoded += 1
         else:
             store["geocodingStatus"] = "not_found"
+            if attempted < max_geocode and place_eligible(store):
+                time.sleep(delay)
+                attempted += 1
+                point, status, _ = geocode_place(store, kakao_rest_api_key)
+                store["geocodingStatus"] = status
+                if point is not None:
+                    store["lat"], store["lng"] = point
+                    geocoded += 1
+                # Do not share a name-verified result with unrelated merchants.
         time.sleep(delay)
     return geocoded
 
