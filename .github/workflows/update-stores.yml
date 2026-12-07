@@ -32,7 +32,7 @@ jobs:
         run: python scripts/test_update_stores.py -v
 
   update-stores:
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && github.ref != 'refs/heads/codex/merchant-data-recovery'
     needs: validate
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -63,3 +63,12 @@ jobs:
         with:
           commit_message: "Update Seongnam child allowance store data"
           file_pattern: stores.json stores.csv
+
+  recover-coordinates:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/merchant-data-recovery'
+    needs: validate
+    permissions:
+      contents: read
+    uses: ./.github/workflows/recover-coordinates.yml
+    secrets:
+      KAKAO_REST_API_KEY: ${{ secrets.KAKAO_REST_API_KEY }}

@@ -22,12 +22,15 @@ from urllib.error import HTTPError
 from urllib.parse import unquote, urlencode
 from urllib.request import Request, urlopen
 
+from store_integrity import coordinate_cache, filter_map_stores, has_masked_address, match_text, merge_favorite_aliases, preserve_store_ids, publication_errors
+from kakao_places import eligible as place_eligible, geocode_place
+
 OAS_URL = "https://infuser.odcloud.kr/oas/docs?namespace=15129267/v1"
 API_HOST = "https://api.odcloud.kr/api"
 STALE_AFTER_DAYS = 180
 KST = timezone(timedelta(hours=9))
 LATEST_DATASET_RE = re.compile(r"_(20\d{6})$")
-MIN_COORDINATE_CACHE = int(os.getenv("MIN_COORDINATE_CACHE", "25000"))
+MIN_PUBLISH_COORDINATES = 25000
 MAX_GEOCODE_PER_RUN = int(os.getenv("MAX_GEOCODE_PER_RUN", "500"))
 
 COL_SEQUENCE = "연번"
@@ -131,19 +134,20 @@ def first_present(*values: Any) -> Any:
 
 
 def load_coordinate_cache(paths: list[Path]) -> dict[str, tuple[float, float]]:
-    cache: dict[str, tuple[float, float]] = {}
+    candidates: list[dict[str, Any]] = []
     for path in paths:
         if not path.exists():
             continue
         if path.suffix.lower() == ".json":
             payload = json.loads(path.read_text(encoding="utf-8"))
-            stores = payload.get("stores", payload if isinstance(payload, list) else [])
+            stores = payload if isinstance(payload, list) else payload.get("stores", [])
             for store in stores:
                 address = clean_text(store.get("address") or store.get(COL_ADDRESS))
                 lat = as_float(first_present(store.get("lat"), store.get("latitude"), store.get(COL_LATITUDE)))
                 lng = as_float(first_present(store.get("lng"), store.get("longitude"), store.get(COL_LONGITUDE)))
                 if address and lat is not None and lng is not None:
-                    cache[address] = (lat, lng)
+                    candidates.append({"address": address, "lat": lat, "lng": lng,
+                                       "category": store.get("category") or store.get(COL_CATEGORY)})
         elif path.suffix.lower() == ".csv":
             with path.open("r", encoding="utf-8-sig", newline="") as handle:
                 for row in csv.DictReader(handle):
@@ -151,8 +155,9 @@ def load_coordinate_cache(paths: list[Path]) -> dict[str, tuple[float, float]]:
                     lat = as_float(first_present(row.get("lat"), row.get("latitude"), row.get(COL_LATITUDE)))
                     lng = as_float(first_present(row.get("lng"), row.get("longitude"), row.get(COL_LONGITUDE)))
                     if address and lat is not None and lng is not None:
-                        cache[address] = (lat, lng)
-    return cache
+                        candidates.append({"address": address, "lat": lat, "lng": lng,
+                                           "category": row.get("category") or row.get(COL_CATEGORY)})
+    return coordinate_cache(candidates)
 
 
 def geocode_kakao(address: str, rest_api_key: str) -> tuple[float, float] | None:
@@ -182,8 +187,12 @@ def enrich_coordinates(
     attempted = 0
     for store in stores:
         address = store["address"]
-        if address in cache:
-            store["lat"], store["lng"] = cache[address]
+        if has_masked_address(address):
+            store.update(lat=None, lng=None, geocodingStatus="redacted_address")
+            continue
+        key = match_text(address)
+        if key in cache:
+            store["lat"], store["lng"] = cache[key]
             store["geocodingStatus"] = "cached"
             continue
         if not kakao_rest_api_key:
@@ -197,10 +206,19 @@ def enrich_coordinates(
         if result:
             store["lat"], store["lng"] = result
             store["geocodingStatus"] = "geocoded"
-            cache[address] = result
+            cache[key] = result
             geocoded += 1
         else:
             store["geocodingStatus"] = "not_found"
+            if attempted < max_geocode and place_eligible(store):
+                time.sleep(delay)
+                attempted += 1
+                point, status, _ = geocode_place(store, kakao_rest_api_key)
+                store["geocodingStatus"] = status
+                if point is not None:
+                    store["lat"], store["lng"] = point
+                    geocoded += 1
+                # Do not share a name-verified result with unrelated merchants.
         time.sleep(delay)
     return geocoded
 
@@ -212,6 +230,7 @@ def row_signature(stores: list[dict[str, Any]], fields: tuple[str, ...]) -> str:
 
 
 SOURCE_FIELDS = ("id", "name", "category", "postalCode", "address", "referenceDate")
+SOURCE_CONTENT_FIELDS = SOURCE_FIELDS[1:]
 MAP_FIELDS = SOURCE_FIELDS + ("lat", "lng")
 
 
@@ -233,7 +252,11 @@ def report_source_check(previous: dict[str, Any] | None, dataset_date: str, endp
     if age_days < 0:
         raise RuntimeError(f"Public dataset has a future reference date: {dataset_date}.")
 
-    fingerprint = row_signature(stores, SOURCE_FIELDS)
+    fingerprint = row_signature(stores, SOURCE_CONTENT_FIELDS)
+    previous_fingerprint = (
+        previous["metadata"].get("sourceFingerprint")
+        or row_signature(previous["stores"], SOURCE_CONTENT_FIELDS)
+    ) if previous else None
     previous_date = previous["metadata"]["datasetDate"] if previous else None
     previous_day = parse_reference_date(previous_date) if previous_date else None
     if previous_day and reference_day < previous_day:
@@ -243,7 +266,7 @@ def report_source_check(previous: dict[str, Any] | None, dataset_date: str, endp
         status = "first_snapshot"
     elif reference_day > previous_day:
         status = "new_reference_date"
-    elif fingerprint != row_signature(previous["stores"], SOURCE_FIELDS):
+    elif fingerprint != previous_fingerprint:
         status = "same_date_source_changed"
     else:
         status = "source_unchanged"
@@ -263,7 +286,10 @@ def report_source_check(previous: dict[str, Any] | None, dataset_date: str, endp
     return status
 
 
-def write_outputs(output_dir: Path, dataset_date: str, endpoint_path: str, stores: list[dict[str, Any]]) -> None:
+def write_outputs(output_dir: Path, dataset_date: str, endpoint_path: str, stores: list[dict[str, Any]],
+                  *, source_stores: list[dict[str, Any]] | None = None,
+                  favorite_aliases: dict[str, str] | None = None) -> None:
+    source_stores = stores if source_stores is None else source_stores
     output_dir.mkdir(parents=True, exist_ok=True)
     generated_at = datetime.now(timezone.utc).isoformat()
     geocoded_count = sum(1 for store in stores if store["lat"] is not None and store["lng"] is not None)
@@ -277,6 +303,10 @@ def write_outputs(output_dir: Path, dataset_date: str, endpoint_path: str, store
             "endpointPath": endpoint_path,
             "generatedAt": generated_at,
             "totalCount": len(stores),
+            "sourceRowCount": len(source_stores),
+            "excludedRowCount": len(source_stores) - len(stores),
+            "sourceFingerprint": row_signature(source_stores, SOURCE_CONTENT_FIELDS),
+            "favoriteIdAliases": favorite_aliases or {},
             "geocodedCount": geocoded_count,
             "categories": categories,
             "notice": APP_NOTICE,
@@ -296,6 +326,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--output-dir", default=".", type=Path)
     parser.add_argument("--geocode-delay", default=0.12, type=float)
     parser.add_argument("--max-geocode", default=MAX_GEOCODE_PER_RUN, type=int)
+    parser.add_argument("--recovery-baseline", type=Path,
+                        help="Optional reviewed last-known-good JSON for coordinates and merchant IDs.")
     return parser.parse_args()
 
 
@@ -306,20 +338,37 @@ def main() -> int:
         print("DATA_GO_KR_API_KEY is required.", file=sys.stderr)
         return 2
     dataset_date, endpoint_path, raw_rows = fetch_public_data(service_key)
-    stores = [normalize_row(row) for row in raw_rows]
+    source_stores = [normalize_row(row) for row in raw_rows]
+    stores, excluded = filter_map_stores(source_stores)
+    print(f"Map filter: {len(excluded)} taxis with incomplete or masked addresses excluded.")
     previous_path = args.output_dir / "stores.json"
     previous = json.loads(previous_path.read_text(encoding="utf-8")) if previous_path.exists() else None
-    status = report_source_check(previous, dataset_date, endpoint_path, stores)
-    cache = load_coordinate_cache([args.output_dir / "stores.json", args.output_dir / "stores.csv"])
-    if len(cache) < MIN_COORDINATE_CACHE:
-        print(
-            f"Initial coordinate seed required: found {len(cache)} cached coordinates, "
-            f"need at least {MIN_COORDINATE_CACHE}.",
-            file=sys.stderr,
-        )
-        return 2
+    baseline_path = getattr(args, "recovery_baseline", None)
+    baseline = json.loads(baseline_path.read_text(encoding="utf-8")) if baseline_path else previous
+    migrations = []
+    if baseline:
+        if parse_reference_date(baseline["metadata"]["datasetDate"]) > parse_reference_date(dataset_date):
+            raise RuntimeError("Recovery baseline is newer than the source.")
+        identity = preserve_store_ids(stores, baseline["stores"])
+        migrations = identity["migrations"]
+        print(f"Identity check: {identity['preserved']} preserved; {identity['ambiguous']} ambiguous.")
+    status = report_source_check(previous, dataset_date, endpoint_path, source_stores)
+    cache_paths = [args.output_dir / "stores.json", args.output_dir / "stores.csv"]
+    if baseline_path:
+        cache_paths.append(baseline_path)
+    cache = load_coordinate_cache(cache_paths)
     geocoded = enrich_coordinates(stores, cache, args.geocode_delay, args.max_geocode)
+    errors = publication_errors(stores, (baseline or {}).get("stores", []), MIN_PUBLISH_COORDINATES)
+    if previous and baseline_path:
+        # IDs are deliberately restored from the good baseline, not the damaged snapshot.
+        errors.extend(publication_errors(stores, previous["stores"], MIN_PUBLISH_COORDINATES))
+    if errors:
+        raise RuntimeError("Publication blocked before writing outputs: " + "; ".join(errors))
+    favorite_aliases = merge_favorite_aliases(
+        stores, [(snapshot or {}).get("metadata", {}).get("favoriteIdAliases", {})
+                 for snapshot in (baseline, previous)], migrations)
     if (status == "source_unchanged"
+            and previous["metadata"].get("favoriteIdAliases", {}) == favorite_aliases
             and previous["metadata"].get("endpointPath") == endpoint_path
             and (args.output_dir / "stores.csv").is_file()
             and row_signature(previous["stores"], MAP_FIELDS) == row_signature(stores, MAP_FIELDS)):
@@ -327,7 +376,8 @@ def main() -> int:
         publication_summary("skipped; generatedAt preserved")
         return 0
 
-    write_outputs(args.output_dir, dataset_date, endpoint_path, stores)
+    write_outputs(args.output_dir, dataset_date, endpoint_path, stores, source_stores=source_stores,
+                  favorite_aliases=favorite_aliases)
     print("Publication: rebuilt app data.")
     publication_summary("rebuilt; generatedAt is the build time, not the source date")
     coordinate_count = sum(1 for store in stores if store["lat"] is not None and store["lng"] is not None)
